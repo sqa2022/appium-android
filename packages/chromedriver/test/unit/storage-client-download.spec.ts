@@ -11,8 +11,10 @@ import {fs, system, zip} from '@appium/support';
 
 import {TRUST_STORE_SUFFIX_ENV, assertKnownChromedriver, getTrustStoreDir} from '../../lib/checksums.js';
 import {ChromedriverStorageClient} from '../../lib/storage-client/storage-client.js';
+import type {ChromedriverDetailsMapping, SyncOptions} from '../../lib/types.js';
 
 const IS_WIN = system.isWindows();
+const osInfo = {name: 'linux', arch: '64', cpu: 'intel'};
 const DRIVER_KEY = '120.0.0.0/chromedriver_linux64.zip';
 
 describe('ChromedriverStorageClient driver retrieval', function () {
@@ -72,11 +74,51 @@ describe('ChromedriverStorageClient driver retrieval', function () {
     await fs.rimraf(driversDir);
   });
 
-  function makeClient(urlPath: string, etag: string | null) {
+  function makeClient(urlPath: string, etag: string | null, versions: Record<string, string> = {'120.0.0.0': '120'}) {
+    const mapping: ChromedriverDetailsMapping = {};
+    for (const [version, minBrowserVersion] of Object.entries(versions)) {
+      mapping[`${version}/chromedriver_linux64.zip`] = {
+        url: `${baseUrl}${urlPath}`,
+        etag,
+        version,
+        minBrowserVersion,
+        os: osInfo,
+      };
+    }
     const client = new ChromedriverStorageClient({chromedriverDir: driversDir}) as any;
-    client.mapping = {[DRIVER_KEY]: {url: `${baseUrl}${urlPath}`, etag, version: '120.0.0.0'}};
+    client.mapping = mapping;
     return client;
   }
+
+  describe('syncDrivers', function () {
+    const cases: [string, SyncOptions, string[]][] = [
+      ['legacy versions', {versions: ['2.34', '2.35']}, ['2.34', '2.35']],
+      [
+        'Chrome for Testing versions',
+        {versions: ['115.0.5790.102', '116.0.5791.0']},
+        ['115.0.5790.102', '116.0.5791.0'],
+      ],
+      ['an exact browser version', {minBrowserVersion: 116}, ['116.0.5791.0']],
+      ['the closest compatible browser version', {minBrowserVersion: 63}, ['2.35']],
+    ];
+    for (const [name, options, expected] of cases) {
+      it(`should install only the drivers matching ${name}`, async function () {
+        const client: ChromedriverStorageClient = makeClient('/driver.zip', archiveMd5, {
+          '2.34': '61',
+          '2.35': '62',
+          '115.0.5790.102': '115',
+          '116.0.5791.0': '116',
+        });
+        const keys = await client.syncDrivers({osInfo, ...options});
+        assert.deepStrictEqual(
+          keys.sort(),
+          expected.map((version) => `${version}/chromedriver_linux64.zip`),
+        );
+        const files = expected.map((version) => `driver_v${version}${IS_WIN ? '.exe' : ''}`);
+        assert.deepStrictEqual((await fs.readdir(driversDir)).sort(), files);
+      });
+    }
+  });
 
   it('should stream, extract and install the chromedriver executable', async function () {
     const client = makeClient('/driver.zip', archiveMd5);
